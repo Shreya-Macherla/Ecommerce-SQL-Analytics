@@ -3,9 +3,22 @@
 -- Tables: orders, order_items, customers, products,
 --         order_reviews, order_payments, sellers, geolocation
 -- Dataset: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+--
+-- order_reviews is (at most) 1 row per order_id, but order_items is N rows
+-- per order_id. Joining order_items directly to order_reviews repeats each
+-- review once per item in that order, which silently weights any
+-- AVG(review_score)/COUNT(*) over the join toward multi-item orders. Every
+-- query below that needs a review score joins order_review_per_order
+-- instead, which collapses reviews to one row per order_id first — see
+-- .claude/skills/order-items-join-fanout/SKILL.md for the full writeup.
 -- ============================================================
 
 -- 1. Business health KPIs — single-row scorecard
+WITH order_review_per_order AS (
+    SELECT order_id, AVG(review_score) AS review_score
+    FROM order_reviews
+    GROUP BY order_id
+)
 SELECT
     COUNT(DISTINCT o.order_id)                              AS total_orders,
     COUNT(DISTINCT o.customer_id)                           AS total_customers,
@@ -16,7 +29,7 @@ SELECT
     ROUND(AVG(r.review_score), 2)                           AS avg_review_score
 FROM orders o
 JOIN order_items oi ON o.order_id = oi.order_id
-LEFT JOIN order_reviews r ON o.order_id = r.order_id
+LEFT JOIN order_review_per_order r ON o.order_id = r.order_id
 WHERE o.order_status = 'delivered';
 
 
@@ -75,6 +88,11 @@ ORDER BY f.cohort_month;
 
 
 -- 4. Product category performance (top 15 by revenue)
+WITH order_review_per_order AS (
+    SELECT order_id, AVG(review_score) AS review_score
+    FROM order_reviews
+    GROUP BY order_id
+)
 SELECT
     COALESCE(p.product_category_name_english, 'Unknown')    AS category,
     COUNT(DISTINCT oi.order_id)                              AS orders,
@@ -84,7 +102,7 @@ SELECT
     COUNT(DISTINCT oi.seller_id)                             AS active_sellers
 FROM order_items oi
 JOIN products p ON oi.product_id = p.product_id
-LEFT JOIN order_reviews r ON oi.order_id = r.order_id
+LEFT JOIN order_review_per_order r ON oi.order_id = r.order_id
 GROUP BY category
 ORDER BY revenue DESC
 LIMIT 15;
@@ -138,6 +156,11 @@ FROM purchase_counts;
 
 
 -- 7. Seller performance ranking (top 20 by revenue)
+WITH order_review_per_order AS (
+    SELECT order_id, AVG(review_score) AS review_score
+    FROM order_reviews
+    GROUP BY order_id
+)
 SELECT
     s.seller_id,
     s.seller_city,
@@ -148,7 +171,7 @@ SELECT
     RANK() OVER (ORDER BY SUM(oi.price) DESC)                AS revenue_rank
 FROM order_items oi
 JOIN sellers s ON oi.seller_id = s.seller_id
-LEFT JOIN order_reviews r ON oi.order_id = r.order_id
+LEFT JOIN order_review_per_order r ON oi.order_id = r.order_id
 GROUP BY s.seller_id, s.seller_city, s.seller_state
 ORDER BY revenue_rank
 LIMIT 20;
@@ -169,6 +192,11 @@ ORDER BY order_count DESC;
 
 
 -- 9. Geographic revenue distribution (top cities)
+WITH order_review_per_order AS (
+    SELECT order_id, AVG(review_score) AS review_score
+    FROM order_reviews
+    GROUP BY order_id
+)
 SELECT
     c.customer_state                                         AS state,
     c.customer_city                                          AS city,
@@ -178,7 +206,7 @@ SELECT
 FROM orders o
 JOIN customers c ON o.customer_id = c.customer_id
 JOIN order_items oi ON o.order_id = oi.order_id
-LEFT JOIN order_reviews r ON o.order_id = r.order_id
+LEFT JOIN order_review_per_order r ON o.order_id = r.order_id
 WHERE o.order_status = 'delivered'
 GROUP BY state, city
 ORDER BY revenue DESC
@@ -186,21 +214,36 @@ LIMIT 20;
 
 
 -- 10. NPS proxy by product category (promoters ≥4, detractors ≤2)
+-- Reviews are collapsed to 1 row per order_id first (order_review_per_order)
+-- so a multi-item order's single review counts once per distinct category
+-- in that order, not once per line item within a category.
+WITH order_review_per_order AS (
+    SELECT order_id, AVG(review_score) AS review_score
+    FROM order_reviews
+    GROUP BY order_id
+),
+category_reviews AS (
+    SELECT DISTINCT
+        COALESCE(p.product_category_name_english, 'Unknown') AS category,
+        oi.order_id,
+        r.review_score
+    FROM order_items oi
+    JOIN products p ON oi.product_id = p.product_id
+    JOIN order_review_per_order r ON oi.order_id = r.order_id
+)
 SELECT
-    COALESCE(p.product_category_name_english, 'Unknown')    AS category,
+    category,
     COUNT(*)                                                  AS total_reviews,
-    SUM(CASE WHEN r.review_score >= 4 THEN 1 ELSE 0 END)     AS promoters,
-    SUM(CASE WHEN r.review_score = 3  THEN 1 ELSE 0 END)     AS passives,
-    SUM(CASE WHEN r.review_score <= 2 THEN 1 ELSE 0 END)     AS detractors,
+    SUM(CASE WHEN review_score >= 4 THEN 1 ELSE 0 END)        AS promoters,
+    SUM(CASE WHEN review_score = 3  THEN 1 ELSE 0 END)        AS passives,
+    SUM(CASE WHEN review_score <= 2 THEN 1 ELSE 0 END)        AS detractors,
     ROUND(
         100.0 * (
-            SUM(CASE WHEN r.review_score >= 4 THEN 1 ELSE 0 END) -
-            SUM(CASE WHEN r.review_score <= 2 THEN 1 ELSE 0 END)
+            SUM(CASE WHEN review_score >= 4 THEN 1 ELSE 0 END) -
+            SUM(CASE WHEN review_score <= 2 THEN 1 ELSE 0 END)
         ) / NULLIF(COUNT(*), 0), 1
-    )                                                         AS nps_proxy
-FROM order_reviews r
-JOIN order_items oi ON r.order_id = oi.order_id
-JOIN products p ON oi.product_id = p.product_id
+    )                                                          AS nps_proxy
+FROM category_reviews
 GROUP BY category
 HAVING COUNT(*) > 100
 ORDER BY nps_proxy DESC;
