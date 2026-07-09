@@ -33,9 +33,16 @@ See [`sql/ecommerce_analysis.sql`](sql/ecommerce_analysis.sql):
 
 ## Python EDA Pipeline
 
-`eda_pipeline.py` runs fully self-contained (synthetic data activates if Kaggle CSVs are absent):
+`eda_pipeline.py` runs fully self-contained (synthetic data activates if Kaggle CSVs are absent).
 
-| Output | Chart |
+**The charts committed below were generated from the synthetic fallback**, since the Olist CSVs
+require a Kaggle login and are not redistributable here — treat them as pipeline demos, not real
+Olist findings. To regenerate them from real data, download the
+[Olist dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) into `data/` and
+rerun the pipeline (it prints which source it loaded). The SQL queries above, by contrast, are
+written for and only meaningful against the real Olist schema.
+
+| Output | Chart (synthetic demo) |
 |--------|-------|
 | Monthly revenue trend | ![Monthly Revenue](outputs/01_monthly_revenue.png) |
 | Category revenue | ![Category Revenue](outputs/02_category_revenue.png) |
